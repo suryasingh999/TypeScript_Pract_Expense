@@ -1,67 +1,142 @@
 import { Pie } from "react-chartjs-2";
 import { Chart as chartjs, ArcElement, Tooltip, Legend } from "chart.js";
 import ChartDataLabels from "chartjs-plugin-datalabels";
+import { useSearchParams } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { getTrips } from "../utils/storage";
 
 chartjs.register(ArcElement, Tooltip, Legend, ChartDataLabels);
 
-
 function Summary() {
-    const contri = [{ Food: 780 }, { Tickets: 100 }, { Rent: 1000 }, { Shopping: 200 }, { Fees: 789 }];
-    const color = ["#0088FE", "#00C49F", "#FFBB28", "#FF8042", "#AA336A"];
-    const labels = contri.map((item) => Object.keys(item)[0]);
-    const values = contri.map((item) => Object.values(item)[0]);
+  const [searchParams] = useSearchParams();
+  const tripId = searchParams.get("tripId");
+  const [trip, setTrip] = useState<any>(null);
 
+  useEffect(() => {
+    const trips = getTrips();
+    const t = trips.find((x: any) => x.id === tripId);
+    if (t) setTrip(t);
+  }, [tripId]);
 
-    const data = {
-        labels: labels,
-        datasets: [
-            {
-                data: values,
-                backgroundColor: color
-            }
-        ]
-    };
+  if (!trip) return <div>Loading...</div>;
 
-    const options = {
-        plugins: {
-            legend: {
-                position: "bottom"
-            },
-            datalabels: {
-                color: "#fff",
-            }
-        }
-    };
-    return (
-        <div className="bg-green-600 flex flex-col">
+  // Total spent by each member
+  const memberTotals = trip.members.map((m: any) => m.total);
 
-            <div className="flex justify-center p-4 "><span className="text-white text-xl">Expenditure</span></div>
+  // Total trip cost
+  const totalTrip = memberTotals.reduce((a: number, b: number) => a + b, 0);
 
-            <div className="h-[600px] flex">
-                <div className="border flex-1 flex justify-center p-1">
-                    <div className="p-3 w-[80%]" >
-                        <Pie data={data} options={options} />
-                    </div>
-                </div>
-                <div className="border flex-1 p-3">
-                    <ul>
-                        {
-                            contri.map((con) => (
-                                <div className="flex gap-4 text-white text-xl">
-                                    <div className="flex-1 ">{Object.keys(con)[0]}</div>
-                                    <div className="flex-1">{Object.values(con)[0]}</div>
-                                </div>
-                            ))
-                        }
-                    </ul>
-                </div>
-            </div>
+  // Average per person
+  const avg = totalTrip / trip.members.length;
 
-            <div className="border h-[400px]">
+  // Settlements calculation
+  type Settlement = { from: string; to: string; amount: number };
+  const settlements: Settlement[] = [];
+  // Split members into payers (spent < avg) and receivers (spent > avg)
+  let creditors = trip.members
+    .map((m: any) => ({ name: m.name, balance: m.total - avg }))
+    .filter((m: any) => m.balance > 0)
+    .sort((a: any, b: any) => b.balance - a.balance);
 
-            </div>
+  let debtors = trip.members
+    .map((m: any) => ({ name: m.name, balance: avg - m.total }))
+    .filter((m: any) => m.balance > 0)
+    .sort((a: any, b: any) => b.balance - a.balance);
+
+  // Simple greedy settlement algorithm
+  let i = 0,
+    j = 0;
+  while (i < debtors.length && j < creditors.length) {
+    const amount = Math.min(debtors[i].balance, creditors[j].balance);
+    settlements.push({ from: debtors[i].name, to: creditors[j].name, amount });
+    debtors[i].balance -= amount;
+    creditors[j].balance -= amount;
+    if (debtors[i].balance === 0) i++;
+    if (creditors[j].balance === 0) j++;
+  }
+
+  // Total pie chart
+  const totalData = {
+    labels: trip.members.map((m: any) => m.name),
+    datasets: [
+      {
+        data: memberTotals,
+        backgroundColor: ["#0088FE", "#00C49F", "#FFBB28", "#FF8042", "#AA336A"]
+      }
+    ]
+  };
+
+  // Individual pie charts for expense categories
+  const categoryColors = ["#0088FE", "#00C49F", "#FFBB28", "#FF8042", "#AA336A"];
+
+  return (
+    <div className="bg-green-600 p-4">
+      <h2 className="text-white text-2xl text-center mb-4">
+        Total Trip Expenditure: {totalTrip}
+      </h2>
+
+      <div className="flex flex-wrap gap-4 justify-center">
+        {/* Total pie chart */}
+        <div className="w-[400px] h-[400px] bg-white p-2">
+          <h3 className="text-center">Total Contribution</h3>
+          <Pie
+            data={totalData}
+            options={{
+              plugins: { legend: { position: "bottom" }, datalabels: { color: "#fff" } }
+            }}
+          />
         </div>
-    );
+
+        {/* Individual expense breakdown charts */}
+        {trip.members.map((m: any, idx: number) => {
+          const data = {
+            labels: ["Travel", "Food", "Hotel", "Activities", "Sightseeing"],
+            datasets: [
+              {
+                data: [
+                  m.expenses.travel,
+                  m.expenses.food,
+                  m.expenses.hotel,
+                  m.expenses.activities,
+                  m.expenses.sightseeing
+                ],
+                backgroundColor: categoryColors
+              }
+            ]
+          };
+          return (
+            <div key={idx} className="w-[250px] h-[250px] bg-white p-2">
+              <h4 className="text-center">{m.name}</h4>
+              <Pie data={data} options={{ plugins: { legend: { position: "bottom" } } }} />
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Settlements Table */}
+      <div className="bg-white p-4 mt-6 rounded-lg">
+        <h3 className="text-xl mb-2">Settlements</h3>
+        <table className="w-full border-collapse border">
+          <thead>
+            <tr className="bg-gray-200">
+              <th className="border p-2">From</th>
+              <th className="border p-2">To</th>
+              <th className="border p-2">Amount</th>
+            </tr>
+          </thead>
+          <tbody>
+            {settlements.map((s, idx) => (
+              <tr key={idx}>
+                <td className="border p-2">{s.from}</td>
+                <td className="border p-2">{s.to}</td>
+                <td className="border p-2">{s.amount.toFixed(2)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 }
 
-export default Summary
+export default Summary;
